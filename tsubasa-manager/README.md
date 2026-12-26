@@ -14,12 +14,12 @@
 在 Linux 服务器上直接执行：
 
 ```bash
-sudo bash <(curl -fsSL https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh)
+curl -fsSL https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh -o /tmp/tsubasa-mgr.sh && sudo bash /tmp/tsubasa-mgr.sh
 ```
 
-> 若服务器访问 GitHub 较慢，可加上加速前缀，例如：
+> 若已是 `root` 用户也可直接省略 `sudo`；若服务器访问 GitHub 较慢，可加上加速前缀，例如：
 > ```bash
-> sudo GH_PROXY="https://ghfast.top/" bash <(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh)
+> curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh -o /tmp/tsubasa-mgr.sh && sudo GH_PROXY="https://ghfast.top/" bash /tmp/tsubasa-mgr.sh
 > ```
 
 进入菜单后选择 **`1. 一键安装 / 重新配置 tsubasa`**，按向导提示回车即可完成部署、防火墙放行、systemd 自启以及生成 `tsubasa://` 导入链接。

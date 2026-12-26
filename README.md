@@ -58,12 +58,12 @@
 ### 1. 一键安装运行（Linux VPS，root 权限）
 
 ```bash
-sudo bash <(curl -fsSL https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh)
+curl -fsSL https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh -o /tmp/tsubasa-mgr.sh && sudo bash /tmp/tsubasa-mgr.sh
 ```
 
-> 若服务器直连 GitHub 较慢，可附加加速前缀运行：
+> 若已是 `root` 用户也可直接省略 `sudo`；若服务器直连 GitHub 较慢，可附加加速前缀运行：
 > ```bash
-> sudo GH_PROXY="https://ghfast.top/" bash <(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh)
+> curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh -o /tmp/tsubasa-mgr.sh && sudo GH_PROXY="https://ghfast.top/" bash /tmp/tsubasa-mgr.sh
 > ```
 
 运行后选择 **`1. 一键安装 / 重新配置 tsubasa`**，脚本会自动完成：
