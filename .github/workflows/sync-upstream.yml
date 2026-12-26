@@ -30,5 +30,15 @@ jobs:
             echo "Already up to date with AFK-in-RL/tsubasa main."
             exit 0
           fi
-          git merge --no-edit upstream/main
+          if ! git merge --no-edit upstream/main; then
+            echo "Merge conflict detected; preserving custom README.md and accepting upstream for other files."
+            git checkout --ours -- README.md
+            git add README.md
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            if [ -n "$CONFLICTS" ]; then
+              echo "$CONFLICTS" | xargs -r git checkout --theirs --
+              echo "$CONFLICTS" | xargs -r git add --
+            fi
+            git commit --no-edit
+          fi
           git push origin main

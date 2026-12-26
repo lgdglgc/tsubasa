@@ -5,390 +5,126 @@
   </picture>
 </p>
 
-**English** | [日本語](README.ja.md)
-
-# tsubasa
-
-**A UDP tunnel for bad network paths.** tsubasa carries traffic between two
-machines you run, across links that lose packets, reorder them, drop packets
-of certain sizes, or block UDP altogether, and keeps it moving where an
-ordinary tunnel stalls. It carries one application's UDP (a WireGuard peer, a
-game, a QUIC service) or, as a VPN, all of a machine's IP traffic.
-
-Looking for a VPN client for your computer rather than these building blocks?
-**[yamabiko](https://github.com/AFK-in-RL/yamabiko)** is built on tsubasa and adds a network
-adapter, split routing and a desktop panel.
+# tsubasa（含 3x-ui 风格 Linux 一键管理菜单）
 
 > [!IMPORTANT]
-> **For speed, TCP has to go as streams, and that takes two things at once:
-> [yamabiko](https://github.com/AFK-in-RL/yamabiko) at your end, and `tsubasa-tun` started
-> with `-streams` at the server.** With one of the two missing everything
-> still works, but TCP goes packet by packet: the log then says
-> `PACKET MODE, NOT STREAMS`, in red (not in releases up to 310.29). Of
-> 100 Mbit/s, with 5 % of the packets lost, a download gets 10 to 64 that way,
-> by the kind of TCP the far side sends with, and 88 as streams.
-> [When it is slow](docs/setups.md#when-it-is-slow) says how to tell which you
-> have.
+> **原作者与上游项目声明**
+>
+> 本仓库是 **[AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa)** 的 Fork 仓库，核心隧道引擎、协议设计与全部 Go 源码均由原作者 **[AFK-in-RL](https://github.com/AFK-in-RL)** 开发并维护。
+>
+> 本仓库**未修改任何上游核心源码**，仅在独立目录 [`tsubasa-manager/`](tsubasa-manager/) 中新增了 **仿 3x-ui 风格的 Linux 一键安装与交互式管理脚本**，并配置了 **GitHub Actions 定时自动同步上游代码**（服务端二进制亦直接从原作者官方 Releases 下载并校验 SHA256）。
+>
+> - 原作者主仓库：[https://github.com/AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa)
+> - 配套桌面/分流客户端：[https://github.com/AFK-in-RL/yamabiko](https://github.com/AFK-in-RL/yamabiko)
+> - 原作者文档：[英文 README](https://github.com/AFK-in-RL/tsubasa/blob/main/README.md) | [日本語 README](README.ja.md) | [原理解析](docs/how-it-works.md) | [部署场景](docs/setups.md) | [协议规范](PROTOCOL.md) | [威胁模型](THREAT-MODEL.md)
 
-Source-available under the [PolyForm Noncommercial License](LICENSE): free for
-any noncommercial use. Its handshake has had no review from outside (see
-*Limits*).
+---
 
-## Why
+## 一、项目简介
 
-On a long international path, losing 5 to 20 % of packets is common, and it
-hurts more than the number suggests. TCP takes every loss as a sign of
-congestion and slows down, so at a few percent loss a download crawls however
-fast the line is. A UDP tunnel does not slow down, but what it loses stays
-lost, and asking for it again costs a round trip that a call or a game does
-not have.
+**tsubasa（つばさ）** 是一款使用 Go 编写、专为**劣质、高丢包、乱序、特定包长丢弃或限速/阻断 UDP 链路**设计的新一代 UDP 隧道与 VPN 系统。
 
-tsubasa does not wait for retransmissions. It sends a little extra so that
-the far end can rebuild what was lost, spreads a session over several routes
-and sends by those that serve it best, and puts packets back in order before
-handing them on. Measured on a real international path that was losing a
-fifth of its packets:
+在跨国公网等高丢包链路（5%~20% 甚至更高丢包）上，传统 TCP 或普通 VPN（如 WireGuard）一旦丢包就会反复等待 RTT 重传并触发拥塞降速，导致高带宽线路也只能跑出极低速度。tsubasa 通过传输层主动重构解决了这一痛点：
 
-| | without | with |
-|---|---|---|
-| packets lost, echo test at 200 packets a second | 21.3 % | 0.033 % |
-| TCP download inside the tunnel | ≈ 11 Mbit/s | ≈ 105 Mbit/s |
+### 核心技术亮点
+- **自适应前向纠错（FEC + HARQ）**：基于 GF(256) 随机线性编码，无需等待重传即可在接收端原地重建丢包；根据实时尾部丢包动态调节冗余，并内置 AVX-512+GFNI / AVX2 / NEON 硬件指令集加速。
+- **TCP 流化传输（`-streams`）**：配合官方客户端 [yamabiko](https://github.com/AFK-in-RL/yamabiko) 使用时，TCP 连接在客户端本地协议栈终结并通过条带编码（Stripe）可靠流跨隧道传输，彻底消除“TCP-over-TCP”重传与拥塞误判，高丢包下仍能跑满接近物理带宽。
+- **自动规避丢包包长窗口与 PMTU 发现**：自动探测运营商中间盒静默丢弃的 UDP 包长区间（精确到字节），在 AEAD 密文内部自动填充（Pad-up）或应用层分片（Split）绕过。
+- **多路径并行与多端口选路**：支持客户端多 Socket（`-paths N`）与服务端端口范围（如 `:15300-15307`），利用 ECMP 自动探测并优先调度丢包最低、延迟最优的方向路径。
+- **现代加密与后量子混合密钥**：`Argon2id` 密码派生 + `X25519` + `HKDF-SHA256` + `AES-256-GCM`（支持 VAES 加速）+ `ML-KEM-768` 抗量子混合密钥交换，防重放且对未认证探测静默无应答。
+- **流量混淆与 Chrome QUIC 伪装**：支持无固定特征字节的密钥流混淆（`obfs=tls`），或直接伪装为 **Chrome HTTP/3 (QUIC)** 握手并将非认证探测流量透明回落至真实网站。
+- **伪 TCP 自动回退（Fake-TCP）**：当网络封禁或严重限速 UDP 时，服务端与客户端均支持 `transport = auto` 自动无缝切换至伪 TCP 承载且保持会话不中断。
 
-The first row compares one route without error correction against eight
-routes with it; the second compares the tunnel without and with error
-correction. The single route in that test was a poor one, and routes change:
-three quarters of an hour later, to the same server, one route lost 7.2 % and
-four lost 3.4 %. How each number was measured is in
-[How it works](docs/how-it-works.md).
+### 实测性能参考（官方 `lossbench.sh`：100 Mbit/s，120 ms RTT，双向随机丢包）
 
-## Against WireGuard, on a path you can build
-
-`tools/lossbench/lossbench.sh` makes a lossy long path on one Linux machine
-(three network namespaces and netem: 100 Mbit/s, 120 ms round trip, random
-loss each way) and runs the same downloads and the same UDP stream over it
-through WireGuard and through tsubasa. A download cut off after 15 s, in
-Mbit/s, and the bytes the sender put on the wire for each byte delivered:
-
-| loss each way | no tunnel | WireGuard, TCP cubic | WireGuard, TCP BBR | `tsubasa-tun`, TCP BBR | tsubasa, TCP as streams |
+| 双向丢包率 | 无隧道直连 | WireGuard (CUBIC) | WireGuard (BBR) | `tsubasa-tun` 包模式 (BBR) | **tsubasa 流模式 (`yamabiko` + `-streams`)** |
 |---|---|---|---|---|---|
-| 0 % | 89.7 ×1.02 | 85.9 ×1.11 | 83.0 ×1.10 | 81.9 ×1.13 | 89.8 ×1.05 |
-| 1 % | 1.6 ×1.04 | 1.0 ×1.11 | 62.8 ×1.12 | 71.4 ×1.27 | 88.3 ×1.08 |
-| 5 % | 0.5 ×1.10 | 0.5 ×1.15 | 43.7 ×1.17 | 64.4 ×1.48 | 87.8 ×1.15 |
-| 10 % | 0.3 ×1.18 | 0.2 ×1.23 | 27.2 ×1.25 | 60.5 ×1.67 | 86.8 ×1.23 |
-| 20 % | 0.1 ×1.33 | 0.1 ×1.40 | 7.8 ×1.40 | 55.5 ×2.04 | 84.7 ×1.42 |
-| 30 % | 0.1 ×1.51 | 0.0 | 0.4 ×1.60 | 53.0 ×2.31 | 82.4 ×1.63 |
-| 40 % | 0.0 | 0.0 | 0.1 ×1.96 | 32.6 ×2.49 | 80.0 ×1.91 |
+| **0%** | 89.7 Mbit/s | 85.9 Mbit/s | 83.0 Mbit/s | 81.9 Mbit/s | **89.8 Mbit/s** |
+| **1%** | 1.6 Mbit/s | 1.0 Mbit/s | 62.8 Mbit/s | 71.4 Mbit/s | **88.3 Mbit/s** |
+| **5%** | 0.5 Mbit/s | 0.5 Mbit/s | 43.7 Mbit/s | 64.4 Mbit/s | **87.8 Mbit/s** |
+| **10%** | 0.3 Mbit/s | 0.2 Mbit/s | 27.2 Mbit/s | 60.5 Mbit/s | **86.8 Mbit/s** |
+| **20%** | 0.1 Mbit/s | 0.1 Mbit/s | 7.8 Mbit/s | 55.5 Mbit/s | **84.7 Mbit/s** |
+| **30%** | 0.1 Mbit/s | 0.0 Mbit/s | 0.4 Mbit/s | 53.0 Mbit/s | **82.4 Mbit/s** |
+| **40%** | 0.0 Mbit/s | 0.0 Mbit/s | 0.1 Mbit/s | 32.6 Mbit/s | **80.0 Mbit/s** |
 
-On a path that loses nothing the tunnels are within a few percent of each
-other: error correction there is one repair to a hundred packets of a full
-stream, which is what keeps the odd lost packet from the TCP inside, and none
-of a thin one. Where the path loses, WireGuard with BBR is the fair comparison
-for a bulk transfer (it varies from run to run: 34.9 and 19.5 at 10 % loss).
-With cubic inside it, `tsubasa-tun` gave 83.8, 48.2, 9.8, 8.2, 14.4, 28.0 and
-6.5: a TCP inside the tunnel still slows at what loss is left and at packets
-that come late, which is what streams are for. What is not a bulk transfer
-differs more:
+> 完整测试方法与细节请参阅原作者的 [原理解析 (`docs/how-it-works.md`)](docs/how-it-works.md)。
 
-- **A 64 kB response** took 126 to 129 ms as a stream at every loss, and from
-  480 ms to the 30 s it was given over TCP, with WireGuard or with no tunnel.
-- **A UDP stream** of 200 packets a second lost 1.0, 4.9, 10, 21, 30 and 39 %
-  through WireGuard at 1 to 40 % loss. Through `tsubasa-tun` it lost none, but
-  for one run of the fourteen, 7 % at 30 % loss, which 24 more at that loss did
-  not show again. On the clean path that costs what WireGuard does, 1.2 bytes
-  on the wire for each byte carried. On a path that loses it has a price: 1.7
-  at 1 % loss, 2.1 at 5 %, 3.5 at 20 % and 5 at 40 %. A thin stream pays
-  more for its repairs than a full one, because a group of packets is closed
-  early so that its repairs come in time.
+---
 
-These are the means of two runs of 310.29 on a machine of two processors that
-ran both ends (at 40 % of one: another job ran during the first). 1.0.0-rc.3
-beside them did as well as streams and 2 to 9 % less through `tsubasa-tun` up
-to 30 % loss.
+## 二、本仓库特色：3x-ui 风格一键安装与管理菜单
 
-On a real path of 230 ms that was losing 7 to 17 % of its pings, a download
-through yamabiko ran at 122 Mbit/s (15 runs) and through WireGuard at 42 with
-BBR (10 runs, in turn with the others) and 0.3 with cubic; a 64 kB response
-took 0.31 s and 1.42 s. The WireGuard there was wireguard-go at both ends, its
-TCP given 32 MB of buffer.
+为了简化 Linux 服务器端部署、多用户管理与日常运维，本仓库在 [`tsubasa-manager/`](tsubasa-manager/) 中提供了开箱即用的交互式 Bash 管理工具。
 
-Run it on yours:
+### 1. 一键安装运行（Linux VPS，root 权限）
 
-```sh
-sudo tools/lossbench/lossbench.sh ./tsubasa-tun ./yamabiko
+```bash
+sudo bash <(curl -fsSL https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh)
 ```
 
-## What it does
+> 若服务器直连 GitHub 较慢，可附加加速前缀运行：
+> ```bash
+> sudo GH_PROXY="https://ghfast.top/" bash <(curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh)
+> ```
 
-- **Rebuilds lost packets instead of waiting for them.** Packets go out in
-  small groups followed by a few repair packets (forward error correction),
-  more when the path loses more. What still cannot be rebuilt is asked for
-  again and answered with fresh repairs. On a real international path at
-  1000 packets a second, asking again took loss from 0.87 % to 0.001 %.
-- **Uses several routes at once.** Routers send different ports down
-  different links, and those links lose differently. With `-paths N` the
-  client opens N sockets in one session, and each end measures every route.
-  TCP as streams goes by all that add something, each packet by the one that
-  has it there soonest; the rest goes by those that lose least.
-- **Finds the routes that lose least, each way.** A route is drawn by both
-  ports of a flow, and drawn again for the way back. A server that listens
-  on a range of ports (`-listen :15300-15307`) lets its clients draw: each
-  keeps one more flow than it uses, on trial, and each end moves its traffic
-  to a flow that proves clearly better for its own direction. Nothing is set
-  on the client. A port that stops answering -- blocked for some minutes
-  after a flow to it was judged, or for good -- costs at most one handshake:
-  the next session is made on another. Fake-TCP takes a range too.
-- **Keeps packets out of a size range the path drops.** Some middleboxes
-  silently drop UDP packets whose length falls in a fixed range and pass all
-  other sizes. tsubasa finds that range by itself, to the byte, and pads or
-  splits packets so none falls inside it. This is where the project started;
-  [qbreak](https://github.com/AFK-in-RL/qbreak) measures such ranges.
-- **Puts packets back in order**, so that TCP inside the tunnel does not take
-  a reordering path for a lossy one.
-- **Works where UDP does not.** On Linux, and from a Windows client with
-  WinDivert, it can send the same packets under TCP headers. With
-  `-transport auto` a client does so by itself where that delivers more, and
-  at once where UDP is not answered.
-- **Is a full VPN.** `tsubasa-tun` carries all IP traffic on Linux, Windows
-  and FreeBSD, and as a client on macOS; it can make the server an internet
-  gateway, and serves up to 64 clients, each with a password and addresses
-  of its own, who reach each other where the server says so
-  (`-client-to-client`).
-- **Carries TCP as streams instead of packets** (`-streams` on the VPN server).
-  TCP inside a tunnel puts one retransmitting layer on top of another. With
-  streams, a connection ends at the client, crosses the tunnel as a reliable
-  stream paced by the rate the path was measured to carry, and is opened again
-  by the server. In a controlled test over 40 Mbit/s that lost 7.5 % each way,
-  with error correction on in both cases, that took a download through yamabiko
-  from about 10 to about 32 Mbit/s. Told the speed the host's port is sold at
-  (`-max-rate 100M`), it never sends above it.
-- **Relays through other hosts.** `tsubasa-middle` passes a session on to the
-  next hop. Each hop repairs its own loss, and the client sees how every hop
-  is doing. A VPN client can keep its session with the server through the
-  relays (`-via`): they then carry bytes they cannot read, the server knows
-  the client by its own password, and streams go end to end.
-- **Encrypts everything.** X25519 with the password mixed in through Argon2id,
-  AES-256-GCM, and then ML-KEM-768, a key exchange designed to resist quantum
-  computers. All of it from the Go standard library and golang.org/x/crypto,
-  but for AES-256-GCM on processors with wide AES instructions, where it is
-  this project's own, checked byte for byte against the standard library's.
-- **Can leave no fixed bytes** in any packet (`-obfs`), or **open as Chrome
-  does** (`-look quic`): over UDP as an HTTP/3 connection to a site you name,
-  its first flight Chrome 158's QUIC Initial as captured, and under TCP
-  headers with Chrome's TLS ClientHello. To a prober, the server is that
-  site. All of it is set at the client: the server answers each in what it
-  wears.
-- **Can pace what it carries at the path's measured rate** (`-cc`): experimental, and off by default.
+运行后选择 **`1. 一键安装 / 重新配置 tsubasa`**，脚本会自动完成：
+1. 检测服务器架构（`amd64` / `arm64`）与 `/dev/net/tun` 设备；
+2. 自动拉取原作者 [`AFK-in-RL/tsubasa`](https://github.com/AFK-in-RL/tsubasa/releases) 最新预编译包并进行 **SHA256 完整性校验**；
+3. 交互引导设置监听端口/端口段、传输模式（`udp` / `auto` / `faketcp`）、伪装模式（`obfs` / `Chrome QUIC`）、IPv6 双栈与带宽上限，默认开启高速 **`streams = true`** 与 **`fec = true`**；
+4. 自动创建初始用户、放行防火墙（支持 `ufw` / `firewalld` / `iptables`）、安装强化版 `systemd` 开机自启服务，并输出 `tsubasa://` 分享链接；
+5. 自动注册全局快捷命令 `/usr/local/bin/tsubasa`。
 
-## Quick start
+### 2. 日常管理命令
 
-Take the archive for your system from the
-[releases](https://github.com/AFK-in-RL/tsubasa/releases), or build with Go
-1.27.5 or later:
+安装后在服务器任意目录输入 `sudo tsubasa` 即可呼出交互式菜单，也支持以下快捷子命令：
 
-```sh
-go build ./cmd/...
+```bash
+sudo tsubasa              # 打开 3x-ui 风格交互式管理菜单
+sudo tsubasa status       # 查看服务运行状态
+sudo tsubasa log          # 查看实时运行日志
+sudo tsubasa link         # 导出全部用户的 tsubasa:// 链接（装有 qrencode 可看二维码）
+sudo tsubasa users        # 通过本地 -control API 查看在线用户、实时流量与活跃连接
+sudo tsubasa reload       # 无中断热重载用户列表 (/etc/tsubasa/peers.toml)
+sudo tsubasa update       # 拉取原作者官方最新 Release 升级核心程序（保留配置与用户）
+sudo tsubasa self-update  # 从本仓库更新管理脚本本身
+sudo tsubasa restart      # 重启服务
 ```
 
-**For a computer: yamabiko, with this at the far end** (Linux, as root):
+### 3. 管理脚本主要功能
+- **多用户无中断热重载**：基于 `peers.toml` 与本地 Unix Socket 控制接口（`/run/tsubasa.sock`），支持新增用户（自动分配空闲 `10.9.0.x` / `fd09::x` IP 或纯流模式）、重置密码、禁用/启用、删除，**全程不影响其他在线用户**。
+- **服务端参数可视化调整**：随时在菜单中切换单端口/端口段（如 `15300-15307`）、`UDP/Fake-TCP`、`obfs/QUIC 伪装`、`max-rate` 限速、客户端互通与双栈 IPv6。
+- **内置流量与连接看板**：直接对接 `tsubasa-tun` 原生 `GET /v1/users` 和 `GET /v1/flows` 接口格式化输出各用户累计上传/下载字节数与实时活跃流。
 
-```sh
-TSUBASA_PASSWORD='a long random secret' \
-  tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -streams -multi
-```
+更多脚本细节请参阅 [`tsubasa-manager/README.md`](tsubasa-manager/README.md)。
 
-[yamabiko's own page](https://github.com/AFK-in-RL/yamabiko) has the other
-end. It decides what goes through the tunnel and what stays, and its TCP goes
-as streams, which is where most of the speed on a bad path comes from. Do not
-leave out `-streams`: without it yamabiko runs all the same, slower. With it,
-yamabiko's log says `the exit takes streams` when it starts: look for that.
-`-multi` takes more than one device, each at an address of its own in the tunnel,
-which yamabiko picks when a link is pasted into it. The same command with `-link server.example`, the address it is reached at,
-prints the link that is pasted into yamabiko's panel, and ends.
+---
 
-[`deploy/exit.toml.example`](deploy/exit.toml.example) is the same as a
-config file (`tsubasa-tun -config FILE`), each line explained, with the
-client's `yamabiko.toml` that goes with it; `deploy/systemd/` has a unit to
-keep it running.
+## 三、客户端如何连接
 
-**A VPN for a whole machine, without yamabiko.** TCP goes as packets here,
-whatever the server is started with:
+### 推荐方式：使用官方配套客户端 `yamabiko`（唯一支持高速 TCP 流模式）
+1. 前往原作者客户端仓库下载对应系统版本：**[AFK-in-RL/yamabiko Releases](https://github.com/AFK-in-RL/yamabiko/releases)**（支持 Windows 图形面板 `yamabiko_gui.exe`、Linux、macOS、FreeBSD）。
+2. 在服务器执行 `sudo tsubasa link` 复制对应用户的 `tsubasa://...` 链接。
+3. 打开 `yamabiko` 粘贴链接并启动服务。
+4. **速度关键检查**：查看 `yamabiko` 日志确认出现 **`the exit takes streams`**，即代表高速 TCP 流模式已生效。
 
-```sh
-TSUBASA_PASSWORD='…' tsubasa-tun -mode server -tun-addr 10.9.0.1/24 -gateway -fec -streams -multi
-TSUBASA_PASSWORD='…' tsubasa-tun -mode client -tun-addr 10.9.0.2/24 \
-    -server server.example:15300 -routes 0.0.0.0/0 -fec -obfs
-```
+### 其他用法
+- **搭配 Clash Verge（Mihomo）**：Mihomo 内核原生不支持 `tsubasa` 协议；如需复用 Clash Verge 规则，可在本地以无网卡代理模式（`socks-listen = "127.0.0.1:1080"`）运行 `yamabiko`，并在 Clash Verge 中添加指向该地址的 `socks5` 节点（开 TUN 时务必对 `yamabiko` 进程及服务器 IP 做 `DIRECT` 防环路，并建议拦截 `443/UDP` 避免浏览器走 HTTP/3）。
+- **纯命令行组网 / 单 UDP 端口加速**：可使用本仓库编译的 `tsubasa-tun`、`tsubasa-client`、`tsubasa-server`、`tsubasa-middle`，详见 [`docs/setups.md`](docs/setups.md)。
 
-The routes, NAT and forwarding it sets up are removed when it exits. The
-password is read from `TSUBASA_PASSWORD` so that it does not show in `ps`.
-`-streams` costs such a client nothing, and a yamabiko that comes to the same
-server later needs it. (yamabiko also runs on a machine without a desktop.)
+---
 
-**One application's UDP, and nothing else.** No streams here either: this is
-for a WireGuard peer or a game, not a way to make downloads faster. On the far
-machine, in front of the service (here a WireGuard server on port 51820):
+## 四、如何同步原作者最新代码
 
-```sh
-TSUBASA_PASSWORD='a long random secret' \
-  ./tsubasa-server -listen :15300 -upstream 127.0.0.1:51820 -fec
-```
+本仓库已内置 [`.github/workflows/sync-upstream.yml`](.github/workflows/sync-upstream.yml)：
+- **自动定时同步**：在 GitHub 的 **Actions** 页面启用工作流后，每天北京时间 `12:00` 会自动拉取 `AFK-in-RL/tsubasa` 的 `main` 分支并合并（若上游更新了原生 `README.md`，脚本会自动保留本仓库的中文 `README.md` 并完整合并其余全部上游代码，无需手动解冲突）。
+- **手动触发同步**：可在 Actions 页面点击 **`Sync Upstream` → `Run workflow`** 立即拉取最新代码。
 
-On your machine:
+---
 
-```sh
-TSUBASA_PASSWORD='a long random secret' \
-  ./tsubasa-client -listen 127.0.0.1:15301 -server far.example.net:15300 -fec -obfs -paths 4
-```
+## 五、鸣谢、版权与许可证
 
-Then point the application at `127.0.0.1:15301`; for WireGuard, that is the
-peer's `Endpoint`. The client finds the path's dropped sizes and its packet
-size limit by itself; add `-v` to watch.
-
-This pair makes up what the path loses of one UDP port's packets, and needs no
-adapter and no privilege. What runs over it -- WireGuard, another tunnel or
-proxy -- goes on doing its own retransmitting on top, as TCP inside a VPN
-does. Another tunnel stacked on the pair was not measured.
-
-**What it looks like on the wire** is set at the client. `-obfs` needs nothing
-chosen. To open as a browser's HTTP/3 connection to a site instead, give
-`-look quic -look-name NAME` in its place, and have the server listen on port
-443 (`-listen :443`), where such connections go.
-[The explanation](docs/how-it-works.md#the-quic-look) says which sites will do.
-
-## Which server to take
-
-tsubasa runs on any processor, and well on an old one too. Where you can
-choose, take a server whose processor has AVX-512, GFNI and VAES: Intel from
-Ice Lake (Xeon Scalable of the third generation, 2021), AMD from Zen 4 (EPYC
-9004, Ryzen 7000, 2022). Encryption and error correction go by them. The
-processor time a server needs to send 1 GB as one stream, in seconds:
-
-| | nothing lost | 5 % lost | 20 % lost |
-|---|---|---|---|
-| Xeon 8457C (2023) | 2.3 | 5.7 | 10.9 |
-| Xeon Gold 6330 (2021) | 2.4 | 5.5 | 10.4 |
-| Ryzen 9 9950X (2024) | 3.5 | 9.1 | 16.1 |
-| EPYC, third generation (2021): VAES, no AVX-512 | 3.3 | 8.7 | 17.4 |
-| Xeon E5-2690 v4 (2016): AVX2 | 6.2 | 13.9 | 34.1 |
-| Xeon Platinum (2017), a provider's cheapest kind: AVX-512 without GFNI and VAES | 13.2 | 21.9 | 35.2 |
-
-These are rented virtual machines, so part of a difference is the host's. On
-one and the same processor, the first three of the table, a download went 25
-to 43 % faster with these instructions than with them set aside, most where
-20 % was lost.
-
-`tsubasa-tun -version` ends in `fec gfni512` where all of them are in use. A
-virtual machine has only what its host passes on: `lscpu` lists `avx512bw`,
-`gfni` and `vaes` where it does.
-
-## The programs
-
-| program | where it runs | what it does | TCP as streams |
-|---|---|---|---|
-| [`yamabiko`](https://github.com/AFK-in-RL/yamabiko) | your computer | the client most people run: VPN or SOCKS proxy, split routing, a panel | **yes**, to a `tsubasa-tun` with `-streams` |
-| `tsubasa-tun` | both ends | a VPN: carries all IP traffic through a TUN adapter | as the server, with `-streams`; as a client, no |
-| `tsubasa-client` | your machine | takes an application's UDP and carries it to the server | no |
-| `tsubasa-server` | the far machine | ends sessions and forwards their UDP to a service | no |
-| `tsubasa-middle` | hosts in between | relays a session on to the next hop | passes them on, for a client that names it with `via=` |
-
-`deploy/` holds systemd units, example configurations and the script that
-builds release archives.
-
-## Documentation
-
-- **[Setups](docs/setups.md)**: which program goes where, what the host at the
-  far end has to have, and what to look at when it is slow or does not come up.
-- **[How it works](docs/how-it-works.md)**: each mechanism, its options, and
-  what it measured.
-- **[PROTOCOL.md](PROTOCOL.md)**: the wire format, for anyone writing another
-  implementation.
-- **[THREAT-MODEL.md](THREAT-MODEL.md)**: what is defended against and what is
-  not.
-- **[CHANGELOG.md](CHANGELOG.md)**: what changed, and which releases work
-  together.
-
-## Limits
-
-- **The handshake is this project's own design.** It is built from standard
-  primitives, but nobody outside the project has reviewed it. Treat it as
-  protection for a private link.
-- **Repairing loss costs bandwidth.** For TCP that yamabiko carries as streams,
-  nothing on a clean link and about 12 % more at 8 % loss, 9 of them for what
-  was lost itself (simulated). For packets with `-fec`, about 1 % on a clean
-  link and about a quarter more at 8 % loss.
-- **A rebuilt packet arrives late**, up to a few hundred milliseconds after
-  its neighbours. For real-time traffic, that can be as bad as lost.
-- **Putting packets back in order costs time when packets are lost.** A
-  packet behind a lost one waits up to 40 ms at each end, in case the lost one
-  is only late. At 20 % loss without error correction, in a controlled test,
-  that took the median round trip from 80 to 120 ms; with `-fec` it was 83 ms.
-  For real-time UDP on one route without `-fec`, turn it off with
-  `-reorder=false`.
-- **Obfuscation removes fixed bytes; it does not imitate any protocol.** The
-  look (`-look quic`) does, while a connection opens: Chrome's handshake with a
-  real site, the site's own answer, and the first exchange after it. From then
-  on the packets keep the form of such a connection's, but their sizes and
-  timing are the tunnel's, not those of pages being loaded. yamabiko lets a
-  connection with nothing open go, as a browser does; the other clients keep
-  theirs up.
-- **`tsubasa-tun` routes IPv4**, on Linux, Windows, FreeBSD and macOS. IPv6
-  beside it has run on Linux, FreeBSD and Windows; on macOS its address and
-  routes have passed their test on a Mac. yamabiko refuses IPv6 while its
-  tunnel is up, or carries it where its config says so (run on Linux and
-  FreeBSD). Sending under TCP headers needs root on Linux, or on Windows, as
-  a client alone, an administrator and WinDivert's driver. Pacing (`-cc`) is
-  experimental.
-- **The adapter on macOS is new.** Its device and its routes are tested on a
-  Mac as root, and yamabiko's adapter mode has run there end to end;
-  `tsubasa-tun` itself has not been run on a Mac. A Mac is a client: there
-  is no `-gateway` there.
-- **Streams are used by yamabiko**, not by `tsubasa-tun` as a client, and
-  carry TCP: UDP stays in packets, where error correction protects it, unless
-  yamabiko is told otherwise.
-
-The full list is at the end of [How it works](docs/how-it-works.md#limitations).
-
-## Scope
-
-A transport for links **you control or are entitled to use** (your own VPS,
-your transit service) that lose, reorder or drop legitimate UDP. It moves
-traffic between two endpoints you operate; it does not spoof source addresses
-or involve third parties. Don't point it across infrastructure you don't own
-or have permission to use.
-
-## Community
-
-- A group, for questions and talk: <https://t.me/tsubasahub>
-- A channel, for releases and notices: <https://t.me/tsubasafly>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/AFK-in-RL/tsubasa/stats/stars-dark.svg">
-  <img src="https://raw.githubusercontent.com/AFK-in-RL/tsubasa/stats/stars.svg" alt="tsubasa: stars and forks over time" width="100%">
-</picture>
-
-## Support
-
-If tsubasa is useful to you, you can send USDT or USDC on Solana to
-`AQ4poB1f5ur8Q2AaRPVoMwq5ZkTLGYBMy7HPe3DW3YwQ`.
-It is a thank-you: it buys no support and no commercial licence.
-
-## License
-
-The [PolyForm Noncommercial License 1.0.0](LICENSE)
-(`PolyForm-Noncommercial-1.0.0`): a source-available licence, not an
-open-source one. In short, and the licence text is what counts: anyone may
-use, change and pass on tsubasa for a noncommercial purpose, such as
-personal study, research and experiments, or a hobby project, and so may
-charities, schools, public research organisations and government
-institutions. Any commercial use, including use inside a company or a paid
-service built on it, needs a separate licence from the author: ask through
-this repository's issues. Copies passed on carry the licence and the
-`Required Notice:` line in [NOTICE](NOTICE).
-
-The libraries it is built from keep their own licences (BSD-style for the Go
-standard library and golang.org/x, Apache 2.0 for gVisor and google/btree);
-each release archive lists them, with their texts, in
-`THIRD-PARTY-LICENSES.txt`.
-
-If you send a change, you agree that the author may distribute it under these
-terms and under any other terms, commercial licences included.
+- **核心项目与版权归属**：感谢原作者 **[AFK-in-RL](https://github.com/AFK-in-RL)** 创作并开放了优秀的 `tsubasa` 与 `yamabiko` 项目。
+- **必备声明（来自上游 [`NOTICE`](NOTICE)）**：
+  > Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)
+- **许可证（[`LICENSE`](LICENSE)）**：本项目遵循原作者的 **[PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)**（源代码可用，非 OSI 开源协议）：
+  - **免费允许**：个人自用、学习研究、测试实验、业余爱好，以及慈善机构、教育机构、公共科研组织和政府机构等一切**非商业用途**。
+  - **禁止未经授权商用**：任何商业用途（包括公司/企业内部部署、提供付费节点/VPN 服务或集成进商业产品）须联系原作者 [AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa/issues) 获取商业授权。
