@@ -265,6 +265,35 @@ action_update_script() {
     fi
 }
 
+# 校验 listen 端口或端口段（官方限制端口段最多 64 个端口）
+validate_listen_port() {
+    local raw="$1" port_part p1 p2 cnt
+    port_part="${raw##*:}"
+    if [[ "$port_part" =~ ^[0-9]+$ ]]; then
+        if (( port_part >= 1 && port_part <= 65535 )); then
+            return 0
+        fi
+        err "端口必须在 1-65535 之间。"
+        return 1
+    elif [[ "$port_part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+        p1="${BASH_REMATCH[1]}"
+        p2="${BASH_REMATCH[2]}"
+        if (( p1 < 1 || p2 > 65535 || p1 >= p2 )); then
+            err "端口段范围不合法：${port_part}（要求 1 <= 起始端口 < 结束端口 <= 65535）。"
+            return 1
+        fi
+        cnt=$(( p2 - p1 + 1 ))
+        if (( cnt > 64 )); then
+            err "端口段 ${port_part} 包含 ${cnt} 个端口，超出 tsubasa 官方上限（最多 64 个端口，例如 15300-15307 或 15300-15363）！"
+            return 1
+        fi
+        return 0
+    else
+        err "端口格式错误：${raw}（示例：15300 或 15300-15307）。"
+        return 1
+    fi
+}
+
 # -------------------------- 防火墙辅助函数 ------------------------------------
 open_firewall_ports() {
     local listen_val="$1" transport_val="$2"
@@ -568,10 +597,15 @@ action_install() {
     SERVER_HOST="$host"
     save_panel_conf
 
-    echo "监听端口支持单端口（如 15300）或端口段（如 15300-15307，多端口自动选路更抗丢包）"
-    read -rp "请输入监听端口或端口段 [默认 15300]: " listen_port
-    listen_port="${listen_port:-15300}"
-    [[ "$listen_port" == *:* ]] || listen_port=":${listen_port}"
+    echo "监听端口支持单端口（如 15300）或端口段（最多 64 个端口，如 15300-15307 或 15300-15363）"
+    while true; do
+        read -rp "请输入监听端口或端口段 [默认 15300]: " listen_port
+        listen_port="${listen_port:-15300}"
+        [[ "$listen_port" == *:* ]] || listen_port=":${listen_port}"
+        if validate_listen_port "$listen_port"; then
+            break
+        fi
+    done
 
     echo ""
     echo "传输模式选择："
@@ -747,12 +781,14 @@ action_edit_config() {
 
         case "$ch" in
             1)
-                read -rp "新监听端口或端口段（如 15300 或 15300-15307 或 443）: " np
+                read -rp "新监听端口或端口段（最多 64 个端口，如 15300、15300-15307、443）: " np
                 if [[ -n "$np" ]]; then
                     [[ "$np" == *:* ]] || np=":${np}"
-                    toml_set "$EXIT_TOML" "listen" "$np"
-                    open_firewall_ports "$np" "$cur_trans"
-                    need_restart=1
+                    if validate_listen_port "$np"; then
+                        toml_set "$EXIT_TOML" "listen" "$np"
+                        open_firewall_ports "$np" "$cur_trans"
+                        need_restart=1
+                    fi
                 fi
                 ;;
             2)
