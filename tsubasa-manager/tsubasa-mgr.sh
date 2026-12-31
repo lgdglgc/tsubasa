@@ -928,7 +928,7 @@ user_add() {
         return 1
     fi
     local uname pw ips octet mode_ch
-    read -rp "请输入新用户名（仅字母/数字/_/-，如 laptop 或 relay_cn）: " uname
+    read -rp "请输入新用户名（仅字母/数字/_/-，如 laptop 或 relay1）: " uname
     if [[ ! "$uname" =~ ^[a-zA-Z0-9_-]+$ ]]; then
         err "用户名格式不合法！"
         return 1
@@ -940,7 +940,7 @@ user_add() {
 
     echo "客户端接入类型："
     echo "  1) 标准全功能（自动分配内网 IP，同时支持 TUN 网卡和代理/中转模式）[推荐]"
-    echo "  2) 仅流代理模式（ips = \"none\"，专供国内入口中转机或 SOCKS5 代理）"
+    echo "  2) 仅流代理模式（ips = \"none\"，专供入口中转机或 SOCKS5 代理）"
     read -rp "请选择 [1-2，默认 1]: " mode_ch
     if [[ "${mode_ch:-1}" == "2" ]]; then
         ips='"none"'
@@ -1103,7 +1103,7 @@ action_show_links() {
         fi
     done
     echo ""
-    info "可直接粘贴到客户端 yamabiko，或在【国内入口中转机】的新增转发规则中使用。"
+    info "可直接粘贴到客户端 yamabiko，或在【入口中转机】的新增转发规则中使用。"
     if command -v qrencode >/dev/null 2>&1; then
         read -rp "如需查看指定用户的终端二维码，请输入用户名（回车跳过）: " qname
         if [[ -n "$qname" ]]; then

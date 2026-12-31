@@ -22,13 +22,13 @@ curl -fsSL https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manage
 ## 交互面板两大模块（清晰区分，互不干扰）
 
 ### ▶ 模块 A：落地服务端（独立部署 `tsubasa-tun`）
-适合部署在海外落地 VPS，直接供个人客户端 `yamabiko` 使用，或作为国内入口中转机的落地出口：
+适合部署在落地 VPS，直接供个人客户端 `yamabiko` 使用，或作为大流量入口中转机的落地出口：
 - **极速 2 步安装**：默认拉取原作者最新版、开启 8 端口选路（`15300-15307`）、`UDP + Fake-TCP` 自动切换、高速 `streams = true` 与 `fec = true`，也支持完整自定义模式；
 - **多用户无中断热重载**：基于 `peers.toml` 与 `/run/tsubasa.sock`（`POST /v1/reload`），随时增删改禁用户不掉线；
 - **节点导出与实时监控**：一键生成 `tsubasa://` 链接与二维码，查看在线用户流量与活跃连接。
 
 ### ▶ 模块 B：入口中转端（多服务器 VLESS / TCP 稳定转发：`yamabiko + gost`）
-适合部署在国内入口机 / 中转机，将普通 VLESS(TCP) 等服务通过 tsubasa 抗丢包流隧道转发到**任意多台海外落地服务器**：
+适合部署在海外大流量入口中转机，将普通 VLESS(TCP) 等服务通过 tsubasa 抗丢包流隧道高速转发到**任意多台落地服务器**：
 - **多服务器同时并行转发**：基于 systemd 多实例模板（`tsubasa-relay-yb@<规则名>` + `tsubasa-relay-gost@<规则名>`），每台落地机独立分配本地 SOCKS5 端口与隧道进程，互不影响；
 - **零侵入安全运行**：`yamabiko` 运行在纯代理模式（`mode = "proxy"`），**不创建 TUN 网卡、不改系统路由**，绝不会搞断入口机 SSH；
 - **自动防踩坑与流模式验活**：自动拦截误填 `127.0.0.1`（`tsubasa-tun -streams` 会拒绝回环地址，引导填 `10.9.0.1:VLESS端口` 或落地公网 IP），启动后自动检测 `the exit takes streams` 确认高速流模式已生效；
