@@ -51,9 +51,9 @@
 
 ---
 
-## 二、本仓库特色：3x-ui 风格一键安装与管理菜单
+## 二、本仓库特色：3x-ui 风格统一管理面板（落地独立部署 + 多服务器入口中转）
 
-为了简化 Linux 服务器端部署、多用户管理与日常运维，本仓库在 [`tsubasa-manager/`](tsubasa-manager/) 中提供了开箱即用的交互式 Bash 管理工具。
+为了简化 Linux 服务器端部署、多用户管理与多机中转运维，本仓库在 [`tsubasa-manager/`](tsubasa-manager/) 中提供了开箱即用的分类交互式 Bash 管理工具，面板中清晰区分 **模块 A（落地服务端）** 与 **模块 B（多服务器入口中转）**：
 
 ### 1. 一键安装运行（Linux VPS，root 权限）
 
@@ -66,33 +66,30 @@ curl -fsSL https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manage
 > curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/lgdglgc/tsubasa/main/tsubasa-manager/tsubasa-mgr.sh -o /tmp/tsubasa-mgr.sh && sudo GH_PROXY="https://ghfast.top/" bash /tmp/tsubasa-mgr.sh
 > ```
 
-运行后选择 **`1. 一键安装 / 重新配置 tsubasa`**，脚本会自动完成：
-1. 检测服务器架构（`amd64` / `arm64`）与 `/dev/net/tun` 设备；
-2. 自动拉取原作者 [`AFK-in-RL/tsubasa`](https://github.com/AFK-in-RL/tsubasa/releases) 最新预编译包并进行 **SHA256 完整性校验**；
-3. 交互引导设置监听端口/端口段、传输模式（`udp` / `auto` / `faketcp`）、伪装模式（`obfs` / `Chrome QUIC`）、IPv6 双栈与带宽上限，默认开启高速 **`streams = true`** 与 **`fec = true`**；
-4. 自动创建初始用户、放行防火墙（支持 `ufw` / `firewalld` / `iptables`）、安装强化版 `systemd` 开机自启服务，并输出 `tsubasa://` 分享链接；
-5. 自动注册全局快捷命令 `/usr/local/bin/tsubasa`。
+### 2. 两大核心模块
 
-### 2. 日常管理命令
+- **▶ 模块 A：落地服务端（独立部署 `tsubasa-tun`）**
+  - 支持**极速 2 步默认安装**（自动最新版、8 端口选路 `15300-15307`、`UDP+FakeTCP` 自动切换、高速 `streams = true` + `fec = true`）及完整自定义安装；
+  - 支持多用户无中断热重载（`peers.toml` + `/run/tsubasa.sock`）、一键导出 `tsubasa://` 链接与二维码、在线流量与连接看板。
+- **▶ 模块 B：入口中转端（多服务器 VLESS / TCP 转发：`yamabiko + gost`）**
+  - 在国内入口机上通过 `yamabiko`（纯代理模式，不建网卡不改系统路由）+ `gost` + systemd 多实例模板，**同时转发任意多台海外落地机的 VLESS(TCP) / UDP 端口**，每条规则独立启停与查看日志，自动拦截误填 `127.0.0.1` 并自动校验 `the exit takes streams`；
+  - 你的手机/电脑 Clash Verge / v2rayN / Shadowrocket 继续使用原 VLESS 节点，仅需改地址为 `入口机IP:入口端口` 即可享受跨国抗丢包稳速。
 
-安装后在服务器任意目录输入 `sudo tsubasa` 即可呼出交互式菜单，也支持以下快捷子命令：
+### 3. 日常管理命令
+
+安装后在服务器任意目录输入 `sudo tsubasa` 即可呼出分类主菜单，也支持快捷子命令：
 
 ```bash
-sudo tsubasa              # 打开 3x-ui 风格交互式管理菜单
-sudo tsubasa status       # 查看服务运行状态
-sudo tsubasa log          # 查看实时运行日志
-sudo tsubasa link         # 导出全部用户的 tsubasa:// 链接（装有 qrencode 可看二维码）
-sudo tsubasa users        # 通过本地 -control API 查看在线用户、实时流量与活跃连接
-sudo tsubasa reload       # 无中断热重载用户列表 (/etc/tsubasa/peers.toml)
-sudo tsubasa update       # 拉取原作者官方最新 Release 升级核心程序（保留配置与用户）
-sudo tsubasa self-update  # 从本仓库更新管理脚本本身
-sudo tsubasa restart      # 重启服务
+sudo tsubasa              # 打开分类交互主菜单
+sudo tsubasa install      # 安装落地服务端
+sudo tsubasa relay        # 直接进入多服务器入口转发管理
+sudo tsubasa link         # 导出落地用户的 tsubasa:// 链接
+sudo tsubasa users        # 查看落地在线用户与流量统计
+sudo tsubasa status       # 同时查看落地端与全部中转规则状态
+sudo tsubasa reload       # 无中断热重载落地用户列表
+sudo tsubasa update       # 升级落地核心到作者最新 Release
+sudo tsubasa self-update  # 更新本管理脚本
 ```
-
-### 3. 管理脚本主要功能
-- **多用户无中断热重载**：基于 `peers.toml` 与本地 Unix Socket 控制接口（`/run/tsubasa.sock`），支持新增用户（自动分配空闲 `10.9.0.x` / `fd09::x` IP 或纯流模式）、重置密码、禁用/启用、删除，**全程不影响其他在线用户**。
-- **服务端参数可视化调整**：随时在菜单中切换单端口/端口段（如 `15300-15307`）、`UDP/Fake-TCP`、`obfs/QUIC 伪装`、`max-rate` 限速、客户端互通与双栈 IPv6。
-- **内置流量与连接看板**：直接对接 `tsubasa-tun` 原生 `GET /v1/users` 和 `GET /v1/flows` 接口格式化输出各用户累计上传/下载字节数与实时活跃流。
 
 更多脚本细节请参阅 [`tsubasa-manager/README.md`](tsubasa-manager/README.md)。
 
