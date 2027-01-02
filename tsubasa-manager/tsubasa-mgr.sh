@@ -11,7 +11,7 @@ set -u
 REPO="AFK-in-RL/tsubasa"
 SCRIPT_REPO="lgdglgc/tsubasa"
 SCRIPT_RAW_URL="https://raw.githubusercontent.com/${SCRIPT_REPO}/main/tsubasa-manager/tsubasa-mgr.sh"
-DEFAULT_VER="312.25"
+DEFAULT_VER="314.75"
 INSTALL_BIN_DIR="/usr/local/bin"
 SHORTCUT_PATH="/usr/local/bin/tsubasa"
 CONF_DIR="/etc/tsubasa"
