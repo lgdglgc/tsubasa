@@ -562,14 +562,6 @@ action_install() {
 
     load_panel_conf
     echo ""
-    read -rp "如需使用 GitHub 加速前缀请输入（如 https://ghfast.top/，输入 none 清除，回车保持）[当前: ${GH_PROXY:-无}]: " in_proxy
-    if [[ "$in_proxy" == "none" ]]; then
-        GH_PROXY=""
-        save_panel_conf
-    elif [[ -n "$in_proxy" ]]; then
-        GH_PROXY="$in_proxy"
-        save_panel_conf
-    fi
 
     local latest ver
     latest=$(get_latest_version)
