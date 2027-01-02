@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,10 +77,11 @@ func (x *Mesh) asked(from mesh.ID, c *rstream.Stream) {
 		x.keeps(from, c, h)
 		return
 	case what == itsThings:
-		l, _ := x.Things.On(x.ctx, x.Adapter.Addr) // none, where the system does not say
-		x.mu.Lock()
-		l = slices.DeleteFunc(l, func(t things.Thing) bool { return !x.m.May(from, mesh.ItsOwn, ":"+strconv.Itoa(int(t.Port))) })
-		x.mu.Unlock()
+		l, _ := x.Things.On(x.ctx, x.Adapter.Addr, func(port uint16) bool { // none, where the system does not say
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			return x.m.May(from, mesh.ItsOwn, ":"+strconv.Itoa(int(port)))
+		})
 		_ = json.NewEncoder(c).Encode(l)
 		_ = c.Close()
 		return
@@ -113,28 +113,13 @@ func (x *Mesh) asked(from mesh.ID, c *rstream.Stream) {
 	}
 }
 
-// beyond opens what a node wants that is not on this machine. Whether it may have it is
-// by where it turns out to be: an address on a private network is one behind this node,
-// or nobody's.
+// beyond opens what a node wants that is not on this machine, if it may have that (given).
 func (x *Mesh) beyond(ctx context.Context, from mesh.ID, what, network, addr string) (net.Conn, error) {
-	may := func(a netip.Addr) error {
-		x.mu.Lock()
-		defer x.mu.Unlock()
-		kind := mesh.OutOfIt
-		if x.isBehind(a) {
-			kind = mesh.BehindIt
-		} else if !open(a) && x.cfg.Dial == nil {
-			return fmt.Errorf("%v is on no network that is said to be behind this node", a)
-		}
-		if !x.m.May(from, kind, what) {
-			return errNotGiven
-		}
-		return nil
-	}
+	host, _, _ := net.SplitHostPort(addr)
+	said, err := netip.ParseAddr(host)
+	byName := err != nil
 	if dial := x.cfg.Dial; dial != nil {
-		host, _, _ := net.SplitHostPort(addr)
-		a, _ := netip.ParseAddr(host)
-		if err := may(a); err != nil {
+		if err := x.given(from, what, said, byName); err != nil {
 			return nil, err
 		}
 		return dial(ctx, network, addr)
@@ -142,7 +127,7 @@ func (x *Mesh) beyond(ctx context.Context, from mesh.ID, what, network, addr str
 	d := net.Dialer{Control: func(n, address string, c syscall.RawConn) error {
 		at, err := netip.ParseAddrPort(address)
 		if err == nil {
-			err = may(at.Addr().Unmap())
+			err = x.given(from, what, at.Addr().Unmap(), byName)
 		}
 		if err == nil && x.Outside != nil {
 			err = x.Outside(n, address, c)
@@ -150,6 +135,26 @@ func (x *Mesh) beyond(ctx context.Context, from mesh.ID, what, network, addr str
 		return err
 	}}
 	return d.DialContext(ctx, network, addr)
+}
+
+// given says whether a node may have what it asks for, which is at a: by where that is. An
+// address on a private network is one behind this node, or nobody's. What is asked for by a
+// name is something on the internet wherever the name leads, and what is behind this node is
+// had by its address. (Else the clients of a server that go out here had by a name what is
+// that server's alone to have.)
+func (x *Mesh) given(from mesh.ID, what string, a netip.Addr, byName bool) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	kind := mesh.OutOfIt
+	if x.isBehind(a) && !byName {
+		kind = mesh.BehindIt
+	} else if !open(a) && x.cfg.Dial == nil {
+		return fmt.Errorf("%v is not on the internet, and what is behind this node is had by its address", a)
+	}
+	if !x.m.May(from, kind, what) {
+		return errNotGiven
+	}
+	return nil
 }
 
 // isBehind says whether an address is on a network behind this node (mu).
@@ -222,7 +227,7 @@ func (x *Mesh) HTTP(to mesh.ID) *http.Transport {
 // ThingsOf is what a node has that this one may open there, by its ports.
 func (x *Mesh) ThingsOf(ctx context.Context, of mesh.ID) (l []things.Thing, err error) {
 	if of == x.m.Self() {
-		return x.Things.On(ctx, x.Adapter.Addr)
+		return x.Things.On(ctx, x.Adapter.Addr, nil)
 	}
 	ctx, cancel := context.WithTimeout(ctx, streamDialTimeout)
 	defer cancel()

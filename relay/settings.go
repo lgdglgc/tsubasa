@@ -39,7 +39,7 @@ func (c *Client) cfg() *settings {
 
 // goingBy is cfg with what is the client's own in it.
 func (c *Client) goingBy(cfg Config, keepalive time.Duration) *settings {
-	cfg.gone, cfg.back = c.lost, c.awake.Tell
+	cfg.gone, cfg.back, cfg.joins = c.lost, c.awake.Tell, &c.joins
 	if cfg.Hellos == nil {
 		cfg.Hellos = new(Hellos)
 	}
@@ -78,9 +78,9 @@ func (c *Client) Take(cfg Config, keepalive time.Duration) error {
 		return nil
 	}
 	// Where the server was said to be, and where the session is if that is elsewhere.
-	d := c.dialPlace(s, idx, nil, c.servers[idx], 0)
+	d := c.dialPlace(s, idx, nil, c.servers[idx], 0, 0)
 	if d.err != nil && began.IsValid() && began != placeAt(c.servers[idx]) {
-		d = c.dialPlace(s, idx, nil, net.UDPAddrFromAddrPort(began), 0)
+		d = c.dialPlace(s, idx, nil, net.UDPAddrFromAddrPort(began), 0, 0)
 	}
 	if d.err != nil {
 		return d.err
@@ -100,7 +100,7 @@ func (c *Client) goBy(s *settings) {
 	if s.Calibrate {
 		cs := s.Calib
 		if cs.MaxWire <= 0 {
-			if l := c.currentLink(); l != nil {
+			if l := c.currentLink(); l != nil && !s.lookQUIC() { // it is what the server sends that is looked at
 				cs.MaxWire = l.Params().MaxWire
 			} else {
 				cs.MaxWire = s.linkConfig().MaxWire

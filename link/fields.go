@@ -16,6 +16,7 @@ import (
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/internal/cc"
 	"github.com/AFK-in-RL/tsubasa/internal/frame"
+	"github.com/AFK-in-RL/tsubasa/news"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 )
 
@@ -57,6 +58,13 @@ type control struct {
 		have bool
 	}
 	seen []byte // (tag, version) of the peer's declarations, to be named to it
+
+	// The knocks of flows this end is to open (knock.go): what it asks the server to knock, and what the server
+	// has knocked and named back. knockNews is told of each change of the latter.
+	knockWant, knockGot []frame.Knock
+	knockNext           uint16
+	knockNews           news.News
+	knockRefused        map[uint16]bool // the server's ports that refused a knock (KnockRefused)
 
 	// What a datagram about to go is looked at for, and nothing else is:
 	// the paths a report is owed on, and what else waits to ride (due*).
@@ -164,7 +172,7 @@ func (l *Link) gather(path uint8, now time.Time, room int, alone bool) []byte {
 		c.due.And(^dueHops)
 	}
 	c.mu.Unlock()
-	for len(out)+2+frame.AckLen <= room {
+	for n := l.reportLen(); len(out)+n <= room; {
 		owed, of := c.owed.Load(), path
 		if owed == 0 {
 			break
@@ -184,17 +192,59 @@ func (l *Link) gather(path uint8, now time.Time, room int, alone bool) []byte {
 				RecvAt: uint64(p.highAt.Sub(l.epoch).Microseconds()),
 				Hold:   uint32(min(held, math.MaxUint32)),
 			}
-			n := byte(frame.AckLen)
-			if p.coded && len(out)+2+frame.AckLen+frame.CameLen <= room {
+			size := byte(n - 2)
+			if p.coded && len(out)+n+frame.CameLen <= room {
 				a.Came, p.coded = p.came, false
 				l.probed.Store(false)
-				n += frame.CameLen
+				size += frame.CameLen
 			}
-			out = frame.AppendAck(append(out, frame.FieldReport, n), a)
+			if l.sess.Has(crypto.CapBrief) {
+				out = frame.AppendBrief(append(out, frame.FieldBrief, size), a)
+			} else {
+				out = frame.AppendAck(append(out, frame.FieldReport, size), a)
+			}
 		}
 		l.rmu.Unlock()
 	}
 	return out
+}
+
+// reportLen is how long the field of one report is, but for which packets have come.
+func (l *Link) reportLen() int {
+	if l.sess.Has(crypto.CapBrief) {
+		return 2 + frame.BriefLen
+	}
+	return 2 + frame.AckLen
+}
+
+// whole gives a report in the short form the rest of its numbers: of the counter by what this end has sent on
+// the path, of the packets by how many were missing by the report before, of the bytes by that, and of the
+// peer's clock by how long it is by this end's since the peer last said it.
+func (l *Link) whole(a frame.Ack, now time.Time) (frame.Ack, bool) {
+	if a.Path >= crypto.MaxPaths {
+		return a, false
+	}
+	var ok bool
+	if a.Ctr, ok = l.sess.Sent(a.Path, uint32(a.Ctr)); !ok {
+		return a, false
+	}
+	c, p, num := &l.clock, l.paths[a.Path], crypto.ParseCounter(a.Ctr).Number
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() {
+		c.said, c.at = 1<<32, now // where its zero is does not matter
+	}
+	a.Packets = frame.Near(num-p.missing, a.Packets, 24)
+	a.Bytes = frame.Near(p.reached, a.Bytes, 32)
+	p.missing, p.reached = num-a.Packets, max(p.reached, a.Bytes)
+	then := c.said + uint64(now.Sub(c.at).Microseconds())
+	if a.Hold == math.MaxUint32 {
+		a.RecvAt = frame.Near(then, a.RecvAt, 24) // some time before: such a report measures nothing (cc.Ack)
+		return a, true
+	}
+	a.RecvAt = frame.Near(then-uint64(a.Hold), a.RecvAt, 24)
+	c.said, c.at = a.RecvAt+uint64(a.Hold), now
+	return a, true
 }
 
 // roomBehind is how many bytes of fields may follow a plaintext of n bytes:
@@ -386,6 +436,12 @@ func (l *Link) told(fields []byte, path uint8, now time.Time, wake bool) (evs []
 			if a, ok := frame.ParseAck(v); ok {
 				l.reported(a, now, wake)
 			}
+		case tag == frame.FieldBrief:
+			if a, ok := frame.ParseBrief(v); ok {
+				if a, ok = l.whole(a, now); ok {
+					l.reported(a, now, wake)
+				}
+			}
 		case tag == frame.FieldWantHops:
 			var hops []HopStatus
 			if from := c.hopsFrom.Load(); from != nil {
@@ -485,6 +541,15 @@ func (l *Link) declared(tag byte, v []byte) []Event {
 			return nil
 		}
 		return []Event{{Type: EventCarry, Carry: int(v[0] &^ (CarryAlone | CarryFew)), Alone: v[0]&CarryAlone != 0, Few: v[0]&CarryFew != 0}}
+	case frame.FieldKnock:
+		return []Event{{Type: EventKnock, Knock: frame.ParseKnocks(v)}}
+	case frame.FieldKnocked:
+		c := &l.ctl
+		c.mu.Lock()
+		c.knockGot = frame.ParseKnocks(v)
+		c.mu.Unlock()
+		c.knockNews.Tell()
+		return nil
 	case frame.FieldPorts:
 		ports := make([]uint16, 0, len(v)/2)
 		for ; len(v) >= 2 && len(ports) < frame.MaxPorts; v = v[2:] {
@@ -509,6 +574,24 @@ func (l *Link) declared(tag byte, v []byte) []Event {
 	case frame.FieldEvery:
 		if len(v) >= 4 {
 			l.ctl.every.Store(int64(binary.BigEndian.Uint32(v)) * int64(time.Microsecond))
+		}
+	case frame.FieldCredit:
+		l.credited(v)
+	case frame.FieldLine:
+		if len(v) >= 10 {
+			all := 0.0
+			if len(v) >= 14 {
+				all = float64(binary.BigEndian.Uint32(v[10:])) * 1000 / 8
+			}
+			l.line.Store(&cc.Resume{
+				Bandwidth: float64(binary.BigEndian.Uint32(v)) * 1000 / 8,
+				MinRTT:    time.Duration(binary.BigEndian.Uint16(v[4:])) * time.Millisecond,
+				Loss:      float64(binary.BigEndian.Uint16(v[6:])) / 65535,
+				Seen:      float64(binary.BigEndian.Uint16(v[8:])) / 65535,
+				More:      true, // it is of another hour
+				All:       all,
+			})
+			return []Event{{Type: EventLine}}
 		}
 	case frame.FieldHave:
 		if len(v) == len(l.had.v)+4 {
@@ -540,19 +623,22 @@ func (l *Link) reported(a frame.Ack, now time.Time, wake bool) {
 	if a.Path >= crypto.MaxPaths {
 		return
 	}
+	l.flowTold(a.Path, a.Ctr, a.Packets)
+	number := crypto.ParseCounter(a.Ctr).Number
 	if !l.timed.Load() {
 		// One this end did not ask to measure by -- a keepalive's answer --
 		// says the path is there: what was asked on it is answered.
 		l.ps.mu.Lock()
 		s := &l.ps.send[a.Path]
+		l.ps.answeredLocked(s, number)
 		s.asked, s.dead, s.mute = 0, false, false
 		l.ps.mu.Unlock()
 		return
 	}
 	p := l.paths[a.Path]
-	l.pathReporting(a.Path, now)
+	l.pathReporting(a.Path, number, now)
 	told := p.est.OnAck(cc.Ack{
-		Ctr: a.Ctr, Number: crypto.ParseCounter(a.Ctr).Number,
+		Ctr: a.Ctr, Number: number,
 		Packets: a.Packets, Bytes: a.Bytes,
 		RecvAt: time.Duration(a.RecvAt) * time.Microsecond,
 		Hold:   time.Duration(a.Hold) * time.Microsecond,
@@ -563,14 +649,18 @@ func (l *Link) reported(a frame.Ack, now time.Time, wake bool) {
 		}
 	}
 	if l.along != nil {
-		p.fates.told(crypto.ParseCounter(a.Ctr).Number, a.Came, told.Queue, now)
+		p.fates.told(number, a.Came, told.Queue, now)
 	}
-	l.reached(a.Path, crypto.ParseCounter(a.Ctr).Number, a.Came, told, now)
+	l.reached(a.Path, number, a.Came, told, now)
+	if told.Bytes >= crypto.ThirdMost {
+		l.long(longWent, now)
+	}
 	if told.Vanished > 0 && told.Vanished != told.Drops { // and longer ones come
 		l.vanished.Store(int32(told.Vanished))
 		l.By(now)
 	}
 	l.pathAcked(a.Path, now)
+	l.toldAfter(a.Path, number, a.Came)
 	if fs := l.onReport.Load(); fs != nil && wake {
 		for _, f := range *fs {
 			(*f)()
@@ -775,6 +865,23 @@ func (l *Link) Had() (digest [8]byte, half uint32, said bool) {
 	defer l.had.Unlock()
 	return l.had.v, l.had.half, l.had.said
 }
+
+// SayLine tells a client what the way to it carries, or a server what one told of that when
+// this client was last there; Line is what the peer has said, nil before it has.
+func (l *Link) SayLine(r cc.Resume) bool {
+	if !l.Has(crypto.CapLine) {
+		return false
+	}
+	kbit := func(rate float64) uint32 { return uint32(min(rate*8/1000+0.5, math.MaxUint32)) }
+	v := binary.BigEndian.AppendUint32(nil, kbit(r.Bandwidth))
+	v = binary.BigEndian.AppendUint16(v, uint16(min(max(r.MinRTT.Milliseconds(), 1), math.MaxUint16)))
+	for _, share := range []float64{r.Loss, r.Seen} {
+		v = binary.BigEndian.AppendUint16(v, uint16(min(max(share, 0), 1)*65535+0.5))
+	}
+	return l.declare(frame.FieldLine, binary.BigEndian.AppendUint32(v, kbit(r.All)))
+}
+
+func (l *Link) Line() *cc.Resume { return l.line.Load() }
 
 // SayFrom tells the peer where this end sees its packets come from; SeenFrom is
 // what the peer has told of that, the zero value before it has.

@@ -65,6 +65,7 @@ datagrams of some lengths are dropped, and 280 bytes, with the 17 of the
 obfuscation of section 7 added, is below the lengths observed to be. The
 handshake must work before anything about the path is known. The length is
 drawn so that sessions do not all open with two datagrams of one length.
+Where more is known they may be longer (3.7).
 
 ### 3.1 Handshake-init (initiator to responder)
 
@@ -117,6 +118,8 @@ say by the padding. A field of a type an end does not know is skipped.
 | 4 | here | in the response to an init for a flow come back: 1 if the responder has the session, 0 if not (8.7). |
 | 5 | piece | `n u8 \| which u8 \| piece`: of the initiator's post-quantum key in an init, of the ciphertext in a response (3.7) |
 | 6 | spare | in the response to an init under a look that announces bit 22: `n × port u16`, ports that the responder has to spare (8.8). Left out where there is no room for it |
+| 7 | long piece | `n u8 \| which u8`: as 5, of a piece that is longer than a field can be. The piece is the last bytes of the plaintext, behind the zeroes that end the fields, of which there is one at least (3.7) |
+| 8 | another way | nothing, in an init with the field `path`, behind it: the flow goes another way than the path did, and is measured anew (8.7) |
 
 The responder chooses the highest version both speak. A capability is in use
 on a session when both ends announced it.
@@ -143,6 +146,14 @@ Version 2 defines these capabilities:
 | 21 | what has come of probes | the end says in its report on a PROBE which packets have come (5.3): its peer can ask how long a datagram may be (5.4) |
 | 22 | elsewhere | under a look: a responder says which ports it has to spare, and stands for the site that each flow of a session asks for; an initiator reads the one, and may use the other (8.8) |
 | 23 | opened by a name | the end that connects what a stream asks for takes `dns:address:port/name:port`: it asks the resolver at that address for the name's IPv4 addresses and connects to one that is on the internet, where who opened the stream has asked the same and does not have the answer yet. Where there is none it resets the stream with code 6 and has sent nothing on. Of a responder with bit 3, and of a node (10) |
+| 24 | thirds | the end reads the field `long piece`, and a handshake whose datagrams are as long as that makes them (3.7) |
+| 25 | short reports | the end reads the field `short report`; between two that do there is no other (5.3) |
+| 26 | runs | an initiator with bit 5 takes what is carried for it many at a time. To one that does not announce this a responder sends such datagrams one by one: with a single processor it loses some of so many |
+| 27 | clients by way of others | the end, if it is a node, takes the datagrams of its own clients that another node hands on (10) |
+| 28 | flows that carry few | the end puts no more on a flow than its share of what the field `flows carry` says that one has (5.9), and under TCP headers a responder takes a flow come back (8.7) |
+| 29 | what a line carries | with bit 3: a responder says what it has measured of the way to the initiator, and begins by what an initiator says of that (5.14) |
+| 31 | knocks | under a look: a responder begins a flow that the initiator is about to open, when it is asked to (5.15) |
+| 32 | after the others | with bit 3: the end takes `last/` before what a stream is opened to, and sends on that stream after all others: while those have something to send, one packet in sixteen is for the streams opened so |
 
 ### 3.4 No common version
 
@@ -212,6 +223,15 @@ for each eight:
 
 Any `n` pieces whose coefficients are independent make the value.
 
+With a responder that is known to announce bit 24 `n` may be less than 8, where datagrams as long
+as that makes them are known to pass both ways. A piece that is longer than a field can be then
+has the field `long piece` in place of `piece`. The responder cuts the ciphertext in as
+many as the key was. For as many bytes sent one round trip is enough more often: with 30 %
+lost each way in 99.91 cases of a hundred for 99.90, with 50 % in 86 for 56. The reference
+implementation cuts the key in 3, which makes the datagrams 455 to 551 bytes long, once 600
+bytes and more have passed both ways between the two, for as long as it sends from the same
+address; if nothing is heard of that, the next init is in 8 to 10 again.
+
 - The responder answers nothing before it has the key. The init that makes that whole it
   answers with `n` responses, each with another piece of the ciphertext, and each init after
   that with one more, at the port that it came from. All have the same `ephS` and session
@@ -220,13 +240,13 @@ Any `n` pieces whose coefficients are independent make the value.
 - So an initiator may send its inits from several of its ports, to several of the
   responder's too, and go on by the one that answers come by. By which port the session goes
   its packets then say. The reference implementation sends `n` from each of four ports, or
-  twice as many and a few from one alone.
+  twice as many and a few from one alone; cut in 3, 18 from the four or 9 to 11 from the one.
 - One that has some of the ciphertext and not all sends more pieces of the key, and is
   answered with more.
 - The session's keys are those of 8.1, and as there no packet crosses under the
   handshake's own.
 
-A responder that knows nothing of pieces skips the field, answers the first init that
+A responder that knows nothing of pieces, or of long ones, skips the field, answers the first init that
 arrives, and refuses the others as the same again. Its response has no piece; the exchange
 of section 6 follows.
 
@@ -364,6 +384,7 @@ what error correction repairs (5.5): a frame that is rebuilt has none.
 | 0x02 | seen | `n × (tag u8 \| version u16)`: declarations of the peer's that the sender has taken |
 | 0x03 | hops wanted | nothing: asks a relay how the hops beyond it are doing (5.7) |
 | 0x04 | hops | `n × (hop u8 \| round trip u16 \| loss u16 \| rate u32 \| low u16 \| high u16)` (5.7) |
+| 0x05 | short report | `path u8 \| counter u24 \| packets u24 \| bytes u32 \| received-at u24 \| held u24`, and `came` as 0x01: of a report's numbers the last bytes (5.3) |
 | 0x10 | repairs | `version u16 \| repairs u16 \| loss u16 \| flags u8` (5.5) |
 | 0x11 | sizes | `version u16 \| low u16 \| high u16 \| largest u16` (5.4) |
 | 0x12 | carry | `version u16 \| paths u8` (5.9): the top two bits are not of the count. A client's |
@@ -374,6 +395,10 @@ what error correction repairs (5.5): a frame that is rebuilt has none.
 | 0x17 | reports wanted | `version u16 \| interval u32`, microseconds (5.3) |
 | 0x18 | held | `version u16 \| digest[8] \| half u32`: the digest of the map of a network, and the sender's half of the name of what it and the peer have open to one another (10). A node's |
 | 0x19 | seen from | `version u16 \| address \| port u16`: where the sender sees the peer's packets of path 0 come from, the address as in 10. A node's, that answered the handshake |
+| 0x1a | flows carry | `version u16 \| n × (path u8 \| packets u16)`: the paths of which each flow carries so many packets, both ways together, and then none (5.9). A client's, to a server that announces bit 28 |
+| 0x1b | line | `version u16 \| rate u32 \| round trip u16 \| loss u16 \| lost u16 \| all u32`: what the way from the responder to the initiator carries, or did when that was last there (5.14) |
+| 0x1c | knock | `version u16 \| n × (port u16 \| server u16 \| nonce u16)`: up to eight flows that the server is to begin, each to the client's `port` by the server's port `server` (5.15). A client's, to a server that announces bit 31 |
+| 0x1d | knocked | the same, for those that it has begun, or with a `server` of 0 cannot (5.15). A server's |
 
 The fields from 0x10 on are **declarations**: what an end says of itself or
 asks of its peer. Each has a version, which its sender counts up from 1
@@ -409,6 +434,21 @@ A report says what an end has received on one path:
   since the last report of it, and on one with bit 21, where a PROBE has: which of
   the last 128 packets have, a bit each. The
   lowest bit of the first number is that of `counter`, the next that of the one before.
+
+Where both ends announced bit 25 a report is in its short form, with the last bytes
+of each number, and who reads it knows the rest:
+
+- `counter` is the last that it has sent on the path whose number ends in those three
+  bytes;
+- `packets` is nearest to `number - (number' - packets')`, with the number of `counter`
+  (4), and the other two of the report of the path before, or 0: only as many as have been lost since
+  then come between;
+- `bytes` is nearest to that report's, or 0;
+- `received-at` is nearest to what the peer's clock shows by now, less `held`: what it
+  showed as the last report of any path went, `received-at` and `held` together, and what
+  has passed since by the reader's own. Of the first report the zero is as the reader likes.
+- `held` at its most, 2^24 - 1, is for longer than it can say, and nothing is measured by
+  such a report.
 
 A report is sent to an end that asked for it, in one of two ways. It says
 which path it is of, and may go behind a packet on any of the session's; one
@@ -592,7 +632,8 @@ sending. The two ends need not use the same paths.
 once in each direction, 0 for no limit. A server that declared several
 ports keeps to it in what it sends: with a limit, a path takes another's
 place only when it is clearly better, and the client can tell the paths that
-neither end uses, and give those other sockets.
+neither end uses, and give those other sockets. Where all in use lose more than
+they did it may give one of these another too.
 
 A server that listens under TCP headers (section 9) as well as over UDP takes a
 path on either: it knows the wire a path came on. The path under TCP headers
@@ -606,6 +647,16 @@ they come from. With the second bit of `paths` it says that it does, and a
 server of one port then keeps to the count as one of several does. The other
 six bits are the count.
 
+There are networks that let a flow to some addresses have so many packets and then
+none. A path goes on by another flow then (8.7), and how far a flow gets both ends
+know by the numbers of their packets. A client that has seen it says so with
+`flows carry`; a path that it does not name carries any number. Of `packets` a
+fifth, and 4 at the least, is for reports and questions, and either end has half of
+the rest: from the first packet that it sends on a flow on it sends no more there than
+that of what it has a choice to send, and goes on when the path has the next. With 1
+for `packets` a path has nothing but what measures it. The client gives the path another
+flow before the one it has is used up.
+
 ### 5.10 The addresses of a client
 
 A client of a server that carries IP packets for several clients declares
@@ -613,8 +664,13 @@ the inner addresses it holds: each an address and the length of its prefix
 in bits, all of them each time, so that one left out is one given up. The
 server sends what is for an address to the session that declared it, from
 the moment it is declared: a client is reachable before it has sent
-anything. Where two sessions declare one address, it is the one heard from
-last that has it. A server takes a prefix of one address (32 bits, or 128);
+anything. Where two sessions declare one address, the later has it, being
+mostly the same client begun again, and the server asks for a report (5.3) of
+the earlier. If one comes there are two clients, and the earlier keeps the
+address. The later goes by one that nobody has, at the server alone: that
+is written into what it sends in the place of its own, and its own into what
+comes for that, with the checksums. Neither client is told, and a session in the place of
+either (5.8) has the same. A server takes a prefix of one address (32 bits, or 128);
 longer networks behind a client are for a later version to define, and a
 server that does not take a prefix leaves it out.
 
@@ -698,6 +754,58 @@ may send them there for reasons of its own, as one that paces its packets does.
 
 A datagram with bit 6 of its first byte set, as a packet of QUIC has, is lost rather than
 sent in FRAGs: its sender finds out by that how long they may be (RFC 9000, 14).
+
+### 5.14 What a line carries
+
+Where both ends announce capability bit 29, a responder that sends streams declares what the way to the
+initiator carries once it has seen it full, and again when that has changed by about a quarter:
+
+```
+rate u32 | round trip u16 | loss u16 | lost u16 | all u32
+```
+
+`rate` is what the path that carries most does at its best, and `all` what all that carry do together for long: behind a limiter that lets a
+burst through, what comes after it. Both are in kilobits a second, and `round trip`, the shortest, is in milliseconds. `loss` is what the way loses of
+anything, at any rate, and `lost` the share of the last packets that was lost for whatever reason, both of 65535.
+
+An initiator that has been told so may declare the same, with the first packets of a later session by the same
+line, to that responder or to another at the same address. It is a hint, and of another hour: who begins by it tries it for
+a round trip and goes by what comes of that (RFC 9959). The reference implementation sends the first burst of a
+session at that rate and paces a transfer at three quarters of it from the start, if the round trip of the handshake is within
+half and twice of the one it was told; and its client keeps the highest rate of a day for each server's address, address of its
+own and transport.
+
+### 5.15 Knocks
+
+Some networks cut a flow after a few datagrams if it was begun at the client's end, and let one be that was begun at the
+server's. Where both ends announce capability bit 31 a client can have the server begin a flow, under the QUIC look. It
+declares the flows that it is about to open (field 0x1c), each by its own port, the port of the server that it goes to, and a
+nonce. One declaration holds eight; those that come after have their turn when these are done with:
+
+```
+version u16 | n × (port u16 | server u16 | nonce u16)
+```
+
+For each the server sends a datagram, or a few, for one may be lost, from its port `server` to the client's address at
+`port`. It is 32 random bytes whose first nibble is 2, which no reader takes for its own. Then the server names the knocks
+that it has sent, the same way, in field 0x1d. The client sends its first datagram on the flow when it has read that, or, if it
+has not within four round trips and 250 ms, as on any other flow.
+
+`server` may be a port that the server listens on or one that it has to spare (8.8). One that it cannot send by it names at
+once with a `server` of 0: refused. The client waits for no knock from there, and asks for no more of them in that session. A
+server sends 64 knocks in ten seconds for a session, at the most.
+
+Whether that helps is another matter in each network. The reference client finds it out as it does whether a site's name gets
+through: by a flow that carries nothing else, on a path of its own, while the others go on as they were. When its hello is answered
+and the first word of it has come it sends at once as many datagrams as are lacking to what the others carried, so that a round
+trip says which it is. If it goes on, the path that it was opened for goes on by that very flow: its datagrams come from there from
+then on, and the server follows. Nothing more goes by the other path, whose number is there for the next that is to be found out. The
+server begins the flows after that one. A network that cuts the flow has counted the knocks as well. After
+one that was cut, or that nobody answered, it tries again at once, and then after as long as that has been so, ten minutes at the most.
+Such a flow goes on in that network after minutes of silence, where the client's own that took its place (8.7) would be cut: it is
+let end after three.
+
+An end that has knocks off does not announce bit 31.
 
 ## 6. The post-quantum exchange
 
@@ -979,6 +1087,11 @@ its own direction's.
 Like the obfuscation, this hides the header from those without the password
 and authenticates nothing; the AEAD inside does.
 
+An initiator sends no datagram longer than its first, 1250 bytes, as a browser does not. A
+responder begins each flow with some that are no longer either: in the reference
+implementation 90 to 179 of 1000 bytes and more, before the first that is as long as the path
+takes. Neither end relies on it that the other does so.
+
 A handshake-init of section 3 is not accepted inside such a packet.
 
 ### 8.5 What is not a handshake of this protocol
@@ -995,10 +1108,12 @@ completes a handshake with the site and sees the site's certificate.
 The responder keeps a QUIC server's limit towards such a sender (RFC 9000
 section 8.1): until the sender's address is validated, it is sent no more
 than three times the bytes it has sent. The responder holds none of the
-site's keys, so it takes the address as validated when the sender sends a
-packet to a connection ID of at least 8 bytes that the site chose, and that
-the sender had not used before the site sent it. The site sent that ID to
-the sender's address and nowhere else.
+site's keys, and has two signs that the address is validated. One is a
+Handshake packet of the sender's, if the site has kept to the same limit until
+then: the site can tell whether it is real, and will not go past the limit if
+it is not. The other is a packet to a connection ID of at least 8 bytes that
+the site chose, and that the sender had not used before the site sent it. The
+site sent that ID to the sender's address and nowhere else.
 
 ### 8.6 A further path
 
@@ -1050,10 +1165,18 @@ the initiator makes a new one and sends again what was on its way. A responder
 keeps a session at rest for as long as it has room, a day at the most.
 
 A path that goes on so from another port of the same address keeps what was
-measured of it. From another address it begins at the rate it had, carefully. An
+measured of it, unless the init has the field `another way`: then the initiator
+has let the last flow go for what it lost, and the responder forgets what it
+measured of the path as it answers. From another address it begins at the rate it
+had, carefully. An
 initiator that leaves a flow for another with something open, or goes on from
 another network, does it in the same way, whether it announces bit 12 or not; the
-responder has to.
+responder has to. So does one that announces bit 28 under TCP headers (9), where a flow
+come back is a connection with the sixth byte in the `path` of its hello, and nothing goes
+behind that before the answer.
+
+Several flows may have come back for one path, of which one carries it: a client may have
+the next stand by. The path is where the newest of its packets came from.
 
 The first handshake of an initiator that has been to the server before may offer
 such a ticket too, with a random packet of the above form behind it.
@@ -1099,7 +1222,9 @@ the connection carries: an init under one of their passwords, or a packet of a
 session they have. A connection that begins with anything else they give to the
 site (8.5), all that it carried with it, whatever it asks there. An answer that is
 sent again before a packet of a session has come by the connection has the sequence
-numbers it had, and so has a hello of the look.
+numbers it had, and so has a hello of the look. Both go in shorter segments then as
+well: the answer in those of 1400 and of 1220 bytes, the hello from the second time on
+in those of 1220.
 
 **The look** is here a browser's TLS 1.3 handshake over TCP, in QUIC's place:
 
@@ -1115,10 +1240,13 @@ numbers it had, and so has a hello of the look.
   4400 bytes. `nonce || sealed` stands at the front of the first application-data
   record of which the first 1400 bytes of all that have 56 or more, and runs to
   that record's end or to the end of those bytes, whichever comes first; what else
-  the records hold is random. So an initiator needs the first segment and no other.
-  All of it is cut into segments as the hello is. But to an initiator that does not
-  announce capability bit 20, and where a segment holds less than 1400 bytes, the
-  first 1400, or as many as it holds, go in one by themselves.
+  the records hold is random. All of it is cut into segments as the hello is. But to
+  an initiator that does not announce capability bit 20, the first 1400 go by
+  themselves; and where a segment holds less than those it is the first as many as
+  one holds, though never fewer than it takes for the 56, which is 1282, or 1288 with
+  a ticket: `sealed` then runs to their end, and what is behind them begins a segment.
+  The initiator puts the answer together by the sequence numbers, and tries it
+  wherever a segment ends. One up to 314.67 reads the first segment alone.
 - The initiator acknowledges what has come of that and sends one more segment, a
   ChangeCipherSpec record and one of application data as long as a Finished, which
   the responder does not need.
@@ -1191,11 +1319,14 @@ passed on like the rest.
   loss u8 | rate u8 | via u8) | n u8 | n × node[8] | n u8 | runs[n] | signature`,
   label `tsubasa node record 1|`. The first list is where it is reached, bit 0 of `seen` set
   where that is only how others see it come, so that it hears what is sent there
-  once it has itself sent to who sends it, and bit 1 where it is an address on the
-  network behind its router; the second the nodes it has a
+  once it has itself sent to who sends it, bit 1 where it is an address on the
+  network behind its router, and bit 2 where its router shows it at another port to
+  each, of which this is one. What is no machine's, an address of a group or of the link
+  alone or port 0, is passed over, and so is one with neither of the first two bits
+  that is not on the internet. The second is the nodes it has a
   session with now, the round trip in tenths of a millisecond, the loss in
   255ths, the rate as 8 × log2 of kbit/s, 0 for what is not known, bit 0 of
-  `via` set where the only way there is by another node; the third the nodes
+  `via` set where the only way there is by another node; the third is the nodes
   it wants a way to with none between. `runs` is its program, and its version.
 - *List*: `3 u8 | first[16] | last[16] | n × (node[8] | by[8] | number u32 |
   check u32)`, in the order of the 16 bytes: all the sender holds from `first` to
@@ -1262,7 +1393,9 @@ heard from that one for a round trip.
 **Meeting.** A node that nobody can send to first goes to the others from one
 socket, at which it also answers. Each of them declares `seen from` (5.2). If
 they agree, that is in the node's record with bit 0 of `seen` set, and so is
-its IPv6 address with the same port. Two such nodes have their session by way of
+its IPv6 address with the same port. If they agree on the address alone, it is there with bit 2
+set as well: who has that address outside too is behind the same router, and goes to
+the one with bit 1. Two such nodes have their session by way of
 a third at first. While it is in use and they have no path with none between, the
 end that made it has a path from its socket to each place the other gives,
 and the other sends to each place the maker gives, at once and every ten
@@ -1278,8 +1411,34 @@ one, `node` the one it came from and bit 1 of `how` set: it has been passed on,
 and is not again. Bit 0 of `how` says that the datagram is for the end that made
 its session, not for the one that answered.
 
+**A client by way of another.** A client of one node may come to it by another, where it has a key that
+names the first. Its session with that other node is as with the first relay of a chain (bit 5): that
+carries the datagrams of a second session, which the client has with its own node. Each goes on a
+channel, `u16` and not 0, in one of two ways. One with a STREAM frame in it comes as a STREAM frame, the
+channel for its token: what is lost of those the two ends see to themselves. Any other
+comes as application data, the channel before it.
+
+The node hands each on in a VIA frame with bit 2 of `how` set, and bit 3 for what came as application data. In
+the place of `node` it has
+
+```
+number u32 | channel u16 | 0 u16
+```
+
+where `number`, not 0, is the node's own for this session of the client's. Such a frame goes to a node that
+announces bit 27, and from somebody else's machine, a guest, none is taken. The client's node takes the
+datagram as one that came, with nothing wrapped around it, from an address made of those two and of the node
+between. It answers in a VIA frame with the same in the place of `node`, bits 0 and 2 set, and bit 3 for
+all but its STREAM frames; and the node between gives that to the client on the channel, in the one way or
+the other.
+
+Where both nodes announced bit 17 a VIA frame with bit 3 goes as an inner frame of 5.12, and is
+repaired so. One that is longer than a datagram there, or that has no path with none between, goes
+as application data between the two nodes, whole and with its type byte: no IP packet
+begins with 0x12, nor a datagram of 5.13.
+
 **What two nodes open to one another.** Between nodes there are streams (bit 3)
-and nothing else: no DATA, and none of what repairs it. All that two have open is
+and nothing else of their own: no DATA but for the datagrams of those (5.13) and the above. All that two have open is
 on one stream connection, their **talk**, whichever of their sessions its packets
 go on and whichever node made that; either node opens streams on it, and the one
 with the lower ID numbers them as a client does. Its token is
@@ -1328,11 +1487,6 @@ have bit 2 the answers to what it sent itself.
 ## 11. What version 2 does not promise
 
 - Confidentiality of the fact that two hosts are talking, or of how much.
-- That the handshake's construction has been reviewed by cryptographers
-  outside the project. It has not. It is built only from the primitives named
-  above, as implemented in the Go standard library and `golang.org/x/crypto`,
-  and, for AES-256-GCM on processors with wide AES instructions, in
-  `internal/vaes`, which has had no outside review either.
 - Forward secrecy of the password itself: someone who records a handshake can
   test guesses of the password against it offline. Argon2id makes each guess
   cost 64 MiB and three passes; a long random password is still the defence.
